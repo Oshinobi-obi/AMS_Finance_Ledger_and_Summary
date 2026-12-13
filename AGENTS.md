@@ -62,8 +62,9 @@ Login and Password are static pages: they have no live Blazor events, so results
 - Forbidden: connecting to or changing the production database. Give the user the script to run.
 - Forbidden: editing `bin/`, `obj/` and `wwwroot/lib/` (Bootstrap and icons, served locally).
 - Forbidden: changing the layout of the exported ledger card without asking. It follows Finance's own template.
+- This repository is public. No real names of personnel, passwords or security findings in code, docs or commits.
 - Scope: edit only what the task needs. Report other problems instead of fixing them.
 
 ## Git Workflow
 
-This folder is not a git repository yet, so there is no undo. Say so before a large change. Don't run `git init` unless the user asks.
+Work is on `master`. Commit or push only when the user asks. Message style: `e-LEDGER: short summary`, then a bullet per change.

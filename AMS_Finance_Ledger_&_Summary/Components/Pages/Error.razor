@@ -1,0 +1,31 @@
+﻿@page "/Error"
+@layout EmptyLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@using System.Diagnostics
+
+<PageTitle>Something went wrong | e-LEDGER</PageTitle>
+
+<div class="auth-page">
+    <main class="auth-main">
+        <div class="login-card">
+            <h1>Something went wrong</h1>
+            <p class="login-sub">The page couldn't be loaded. Go back and try again. If it keeps happening, tell AMS and give them this code.</p>
+            @if (!string.IsNullOrEmpty(RequestId))
+            {
+                <p class="text-center"><code>@RequestId</code></p>
+            }
+            <a class="btn btn-primary w-100" href="/">Back to e-LEDGER</a>
+        </div>
+    </main>
+</div>
+
+@code {
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private string? RequestId { get; set; }
+
+    protected override void OnInitialized() =>
+        RequestId = Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+}

@@ -1,0 +1,22 @@
+@* The same message box for the sign-in and password pages, which are plain HTML pages (no live
+   connection). It shows when the page loads and closes by itself after 3 seconds; Esc or a click
+   outside closes it sooner (js/finance.js, which also handles the data-close-notice clicks). *@
+
+<div class="sm-root" data-focus-after="@FocusAfter" data-close-after="3000">
+    <div class="sm-backdrop" data-close-notice></div>
+    <div class="sm-dialog is-@Kind.ToString().ToLowerInvariant()" role="@(Kind == ModalKind.Failed ? "alertdialog" : "dialog")"
+         aria-modal="true" aria-labelledby="sm-title" aria-describedby="sm-text" tabindex="-1">
+        <ModalIcon Kind="Kind" />
+        <h2 id="sm-title">@Title</h2>
+        <p id="sm-text">@Message</p>
+        <span class="sm-timer" style="animation-duration: 3000ms" aria-hidden="true"></span>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ModalKind Kind { get; set; }
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter, EditorRequired] public string Message { get; set; } = "";
+    /// The id of the box to put the cursor in after it closes (like the password box).
+    [Parameter] public string? FocusAfter { get; set; }
+}

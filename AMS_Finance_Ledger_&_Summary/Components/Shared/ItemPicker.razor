@@ -1,0 +1,170 @@
+@* The ledger card's item picker: a search box, Office / Other tabs, and a list of items, each with its
+   photo from e-PINS (or its summary's icon), stock number and unit, and its balance at the end of the year (or this month). The
+   arrow keys move through the list; from the search box, the down arrow goes into it. *@
+@inject IJSRuntime JS
+
+<div class="picker">
+    <label class="form-label" for="find">Find an item</label>
+    <div class="search-box">
+        <i class="bi bi-search" aria-hidden="true"></i>
+        <input id="find" class="form-control" type="search" placeholder="Name or stock number" autocomplete="off"
+               aria-controls="pick-list" @bind="_search" @bind:event="oninput" @onkeydown="SearchKeyAsync" @ref="_box" />
+        @if (_search.Length > 0)
+        {
+            <button type="button" class="pick-clear" title="Clear the search" aria-label="Clear the search" @onclick="ClearAsync">
+                <i class="bi bi-x-lg" aria-hidden="true"></i>
+            </button>
+        }
+    </div>
+
+    <div class="pick-tabs" role="group" aria-label="Show items from">
+        @foreach (var (group, text, icon) in Tabs)
+        {
+            var count = Matching(group).Count();
+            <button type="button" class="pick-tab @(group == _group ? "is-on" : "") @(group == FinanceGroup.Office ? "is-office" : group == FinanceGroup.Other ? "is-other" : "")"
+                    aria-pressed="@(group == _group ? "true" : "false")" @onclick="() => _group = group">
+                <i class="bi @icon" aria-hidden="true"></i> @text <span class="count">@count.ToString("N0")</span>
+            </button>
+        }
+    </div>
+
+    @{ var found = Found.ToList(); }
+    <div class="pick-list" id="pick-list" role="listbox" tabindex="0" aria-label="Items"
+         aria-activedescendant="@(found.Any(i => i.ItemId == SelectedId) ? $"pick-{SelectedId}" : null)"
+         @onkeydown="ListKeyAsync" @ref="_list">
+        <div class="pick-head" aria-hidden="true">
+            <span>Item</span>
+            <span>Balance, @BalanceWhen</span>
+        </div>
+        @foreach (var i in found)
+        {
+            var item = i;
+            var chosen = item.ItemId == SelectedId;
+            var balance = LedgerOf(item.ItemId).MonthOf(Year, LastMonth).BalanceQty;
+            var (nameBefore, nameHit, nameAfter) = Split(item.Name);
+            var (stockBefore, stockHit, stockAfter) = Split(item.StockNo);
+            <div @key="item.ItemId" id="pick-@item.ItemId" role="option" aria-selected="@(chosen ? "true" : "false")"
+                 class="pick-row @(chosen ? "is-selected" : "") @(item.IsActive ? "" : "is-inactive")"
+                 title="@item.Name" @onclick="() => ChooseAsync(item.ItemId)">
+                <ItemThumb Item="item" />
+                <span class="pick-main">
+                    <span class="pick-title">@nameBefore@if (nameHit.Length > 0) {<mark>@nameHit</mark>}@nameAfter</span>
+                    <span class="pick-sub">@stockBefore@if (stockHit.Length > 0) {<mark>@stockHit</mark>}@stockAfter · @item.Unit</span>
+                </span>
+                <span class="pick-side">
+                    <span class="pick-qty @(balance == 0 ? "is-zero" : "")">@balance.ToString("N0")</span>
+                    @if (!item.IsActive)
+                    {
+                        <span class="pick-pill">Inactive</span>
+                    }
+                </span>
+                @if (chosen)
+                {
+                    <i class="bi bi-check-circle-fill pick-check" aria-hidden="true"></i>
+                }
+            </div>
+        }
+        @if (found.Count == 0)
+        {
+            <div class="pick-empty">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <p>No item matches “@_search.Trim()”@(_group.Length == 0 ? "" : $" in {FinanceGroup.Title(_group)}").</p>
+                <button type="button" class="btn btn-sm btn-outline-primary" @onclick="ClearAsync">Show every item</button>
+            </div>
+        }
+    </div>
+    <div class="pick-foot">
+        <span>@found.Count.ToString("N0") of @Items.Count.ToString("N0") items</span>
+        <span class="pick-keys" aria-hidden="true"><kbd>↑</kbd> <kbd>↓</kbd> to move through the list</span>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<FinanceItem> Items { get; set; } = [];
+    [Parameter, EditorRequired] public Func<int, MovingAverageLedger> LedgerOf { get; set; } = _ => ItemLedger.Empty.Ledger;
+    [Parameter] public int Year { get; set; }
+    [Parameter] public int SelectedId { get; set; }
+    [Parameter] public EventCallback<int> SelectedIdChanged { get; set; }
+
+    private static readonly (string Group, string Text, string Icon)[] Tabs =
+    [
+        ("", "All", "bi-grid-3x3-gap"),
+        (FinanceGroup.Office, "Office Supplies", "bi-paperclip"),
+        (FinanceGroup.Other, "Other Supplies", "bi-droplet-half"),
+    ];
+
+    private string _search = "", _group = "";
+    private ElementReference _box, _list;
+    private bool _reveal;
+
+    private int LastMonth => LedgerData.LastMonth(Year);
+    private string BalanceWhen => new DateTime(Year, LastMonth, 1).ToString("MMM yyyy");
+
+    private IEnumerable<FinanceItem> Found => Matching(_group);
+
+    /// The items the search finds in a summary ("" for both), so each tab shows how many it has.
+    private IEnumerable<FinanceItem> Matching(string group)
+    {
+        var q = _search.Trim();
+        return Items.Where(i => (group.Length == 0 || i.Group == group)
+            && (q.Length == 0 || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || i.StockNo.Contains(q, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// The words before, of and after the first match of the search, to mark the match.
+    private (string Before, string Hit, string After) Split(string text)
+    {
+        var q = _search.Trim();
+        var at = q.Length == 0 ? -1 : text.IndexOf(q, StringComparison.OrdinalIgnoreCase);
+        return at < 0 ? (text, "", "") : (text[..at], text.Substring(at, q.Length), text[(at + q.Length)..]);
+    }
+
+    private async Task ChooseAsync(int itemId, bool reveal = false)
+    {
+        _reveal = reveal;
+        if (itemId != SelectedId) await SelectedIdChanged.InvokeAsync(itemId);
+    }
+
+    private async Task ClearAsync()
+    {
+        (_search, _group) = ("", "");
+        await _box.FocusAsync();
+    }
+
+    private async Task ListKeyAsync(KeyboardEventArgs e)
+    {
+        var found = Found.ToList();
+        if (found.Count == 0) return;
+        var at = found.FindIndex(i => i.ItemId == SelectedId);
+        int? next = e.Key switch
+        {
+            "ArrowDown" => at + 1,
+            "ArrowUp" => at < 0 ? 0 : at - 1,
+            "PageDown" => at + 8,
+            "PageUp" => at - 8,
+            "Home" => 0,
+            "End" => found.Count - 1,
+            _ => null,
+        };
+        if (next is { } n) await ChooseAsync(found[Math.Clamp(n, 0, found.Count - 1)].ItemId, reveal: true);
+    }
+
+    /// Down arrow or Enter in the search box: pick the first match (unless the picked item is still listed)
+    /// and go into the list, where the arrows carry on.
+    private async Task SearchKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key is not ("ArrowDown" or "Enter")) return;
+        var found = Found.ToList();
+        if (found.Count == 0) return;
+        if (!found.Any(i => i.ItemId == SelectedId)) await ChooseAsync(found[0].ItemId, reveal: true);
+        else _reveal = true;
+        await _list.FocusAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_reveal) return;
+        _reveal = false;
+        try { await JS.InvokeVoidAsync("amsFinance.reveal", _list); }
+        catch (JSDisconnectedException) { }
+    }
+}

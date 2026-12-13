@@ -1,0 +1,27 @@
+@* The animated picture at the top of a message: a spinner, a check, an X or a warning sign.
+   The check and X draw themselves (CSS in finance.css, .sm-*). *@
+
+<div class="@CssClass" aria-hidden="true">
+    @switch (Kind)
+    {
+        case ModalKind.Working:
+            <svg viewBox="0 0 52 52"><circle class="sm-track" cx="26" cy="26" r="23" /><circle class="sm-arc" cx="26" cy="26" r="23" /></svg>
+            break;
+        case ModalKind.Success:
+            <svg viewBox="0 0 52 52"><circle class="sm-ring" cx="26" cy="26" r="23" /><path class="sm-mark" d="M15.5 27.5l7 7 14-15" /></svg>
+            break;
+        case ModalKind.Failed:
+            <svg viewBox="0 0 52 52"><circle class="sm-ring" cx="26" cy="26" r="23" /><path class="sm-mark" d="M18.5 18.5l15 15" /><path class="sm-mark is-second" d="M33.5 18.5l-15 15" /></svg>
+            break;
+        case ModalKind.Confirm:
+            <svg viewBox="0 0 52 52"><circle class="sm-ring" cx="26" cy="26" r="23" /><path class="sm-mark" d="M26 14v15" /><path class="sm-dot" d="M26 37v.5" /></svg>
+            break;
+    }
+</div>
+
+@code {
+    [Parameter] public ModalKind Kind { get; set; }
+    [Parameter] public bool Small { get; set; }
+
+    private string CssClass => $"sm-icon is-{Kind.ToString().ToLowerInvariant()}{(Small ? " is-small" : "")}";
+}

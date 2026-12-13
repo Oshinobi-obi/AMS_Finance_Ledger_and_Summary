@@ -1,0 +1,39 @@
+@* An item's photo from the e-PINS catalog, with a small badge for its summary (paperclip: Office Supplies,
+   droplet: Other Supplies and Materials). Items without a photo show the summary's icon instead, and a
+   photo that doesn't load shows a picture icon (finance.js). The large one opens the photo in a new tab. *@
+
+<span class="pick-thumb @(Large ? "is-lg" : "")">
+    @if (Item.PhotoUrl is { } photo)
+    {
+        @if (Large)
+        {
+            <a @key="photo" class="photo-box" href="@photo" target="_blank" rel="noopener" title="Open the photo of @Item.Name">
+                <img class="item-photo" src="@photo" alt="Photo of @Item.Name" decoding="async" />
+                <i class="bi bi-image" aria-hidden="true"></i>
+            </a>
+        }
+        else
+        {
+            <span @key="photo" class="photo-box" aria-hidden="true">
+                <img class="item-photo" src="@photo" alt="" loading="lazy" decoding="async" />
+                <i class="bi bi-image"></i>
+            </span>
+        }
+        <span class="pick-badge @GroupClass" title="@FinanceGroup.Title(Item.Group)" aria-hidden="true"><i class="bi @GroupIcon"></i></span>
+    }
+    else
+    {
+        <span class="pick-avatar @GroupClass" title="@(Large ? $"{FinanceGroup.Title(Item.Group)} (no photo in e-PINS yet)" : null)" aria-hidden="true">
+            <i class="bi @GroupIcon"></i>
+        </span>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public FinanceItem Item { get; set; } = default!;
+    /// The big one, for the selected item.
+    [Parameter] public bool Large { get; set; }
+
+    private string GroupClass => Item.Group == FinanceGroup.Other ? "is-other" : "is-office";
+    private string GroupIcon => Item.Group == FinanceGroup.Other ? "bi-droplet-half" : "bi-paperclip";
+}

@@ -1,0 +1,84 @@
+@page "/login"
+@layout EmptyLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@inject NavigationManager Navigation
+
+<PageTitle>Sign in | e-LEDGER</PageTitle>
+
+<div class="auth-page">
+    <header class="auth-top">
+        <span class="brand-pill">
+            <img src="images/one-ncr-stronger-together.png" alt="DepEd NCR, One NCR Stronger Together" width="119" height="38" />
+        </span>
+    </header>
+
+    <main class="auth-main">
+        <div class="login-card">
+            <img class="login-seal" src="images/deped-ncr-seal.png" alt="" width="72" height="72" />
+            <h1>e-LEDGER</h1>
+            <p class="login-sub">Supplies Ledger Cards and Inventory Summaries<br />For the Finance Division</p>
+
+            <form method="post" action="/account/login" autocomplete="off" data-busy-form>
+                <AntiforgeryToken />
+                <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+
+                <div class="mb-3">
+                    <label class="form-label" for="username">Username</label>
+                    <input class="form-control form-control-lg" type="text" id="username" name="username"
+                           autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus="@(!HasNotice)" />
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label" for="password">Password</label>
+                    <div class="password-group">
+                        <input class="form-control form-control-lg" type="password" id="password" name="password" autocomplete="off" required />
+                        <button type="button" class="btn-eye" aria-label="Show password" title="Show password"><i class="bi bi-eye" aria-hidden="true"></i></button>
+                    </div>
+                </div>
+                <div class="form-check mb-4">
+                    <input class="form-check-input" type="checkbox" id="rememberMe" name="rememberMe" value="true" />
+                    <label class="form-check-label" for="rememberMe">Keep me signed in on this computer for 7 days</label>
+                </div>
+
+                <button type="submit" class="btn btn-primary btn-lg w-100" data-busy-text="Signing in…">Sign in</button>
+            </form>
+
+            <p class="small text-secondary text-center mt-3 mb-0">No account yet, or forgot your password? Ask the AMS Super Admin.</p>
+        </div>
+    </main>
+
+    <footer class="auth-foot">
+        <span>&copy; @PhTime.Now.Year Asset Management Section, DepEd NCR</span>
+        <CreditLine />
+    </footer>
+</div>
+
+@if (!string.IsNullOrEmpty(Error))
+{
+    <StaticNotice Kind="ModalKind.Failed" Title="Sign-in failed" Message="@Error" FocusAfter="username" />
+}
+else if (SignedOut)
+{
+    <StaticNotice Kind="ModalKind.Success" Title="Signed out" Message="You've signed out of e-LEDGER. Sign in again any time." FocusAfter="username" />
+}
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromQuery(Name = "error")] public string? Error { get; set; }
+    [SupplyParameterFromQuery(Name = "returnUrl")] public string? ReturnUrl { get; set; }
+    [SupplyParameterFromQuery(Name = "signedOut")] public bool SignedOut { get; set; }
+
+    private bool HasNotice => SignedOut || !string.IsNullOrEmpty(Error);
+
+    protected override void OnInitialized()
+    {
+        var user = HttpContext.User;
+        if (user.Identity?.IsAuthenticated == true && (user.IsInRole("Finance") || user.IsInRole("SuperAdmin")))
+        {
+            var target = !string.IsNullOrEmpty(ReturnUrl) && ReturnUrl.StartsWith('/') && !ReturnUrl.StartsWith("//") && !ReturnUrl.StartsWith("/\\")
+                ? ReturnUrl : "/";
+            Navigation.NavigateTo(target);
+        }
+    }
+}

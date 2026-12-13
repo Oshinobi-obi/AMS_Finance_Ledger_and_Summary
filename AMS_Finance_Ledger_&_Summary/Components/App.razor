@@ -1,0 +1,46 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#00007f" />
+    <base href="/" />
+    <ResourcePreloader />
+    <script src="@Assets["js/address.js"]" data-live="@(PageRenderMode is not null)"></script>
+    @* Everything is served from wwwroot, so the site works without internet. *@
+    <link rel="stylesheet" href="@Assets["lib/bootstrap/css/bootstrap.min.css"]" />
+    <link rel="stylesheet" href="@Assets["lib/bootstrap-icons/bootstrap-icons.min.css"]" />
+    <link rel="stylesheet" href="@Assets["css/finance.css"]" />
+    <link rel="stylesheet" href="@Assets["AMS_Finance.styles.css"]" />
+    <link rel="icon" type="image/png" href="favicon.png" />
+    <link rel="apple-touch-icon" href="images/apple-touch-icon.png" />
+    @* The import map is the one inline script, so it carries this page's CSP nonce. *@
+    <ImportMap nonce="@AMS_Finance.Services.SecurityHeaders.Nonce(HttpContext)" />
+    <HeadOutlet @rendermode="PageRenderMode" />
+</head>
+
+<body>
+    <Routes @rendermode="PageRenderMode" />
+    <ReconnectModal />
+    @* Blazor shows this when the connection has an error, so buttons don't just silently do nothing. *@
+    <div id="blazor-error-ui" data-nosnippet>
+        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+        <span>Something went wrong on this page. Reload to continue.</span>
+        <a href="" class="reload">Reload</a>
+        <button type="button" class="dismiss" aria-label="Dismiss">✕</button>
+    </div>
+    <script src="@Assets["js/finance.js"]"></script>
+    <script src="@Assets["_framework/blazor.web.js"]" autostart="false"></script>   @* js/address.js starts it *@
+</body>
+
+</html>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    // All pages are interactive except the ones marked [ExcludeFromInteractiveRouting] (sign-in, Error).
+    private IComponentRenderMode? PageRenderMode =>
+        HttpContext.AcceptsInteractiveRouting() ? InteractiveServer : null;
+}

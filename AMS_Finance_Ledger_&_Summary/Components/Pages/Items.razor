@@ -1,0 +1,358 @@
+@page "/items"
+@inject LedgerData Data
+@inject IHttpContextAccessor HttpAccessor
+
+<PageTitle>Items &amp; Beginning Balances | e-LEDGER</PageTitle>
+
+<div class="page-head">
+    <div>
+        <h1>Items and beginning balances</h1>
+        <p class="page-sub">Choose which summary each item belongs to, and enter each item's beginning balance once. Every later year is calculated from it.</p>
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <div class="callout is-bad" role="alert"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i><p>@_error</p></div>
+}
+
+@if (_items is null)
+{
+    @if (_error is null)
+    {
+        <p class="loading"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Loading the items…</p>
+    }
+}
+else
+{
+    <div class="filters">
+        <div class="search-box">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input class="form-control" type="search" placeholder="Find by name or stock number" autocomplete="off" aria-label="Find an item"
+                   @bind="_search" @bind:event="oninput" />
+        </div>
+        <Dropdown TValue="string" Label="Summary" Options="GroupFilterOptions" @bind-Value="_groupFilter" />
+        <Dropdown TValue="string" Label="Beginning balance" Options="ShowOptions" @bind-Value="_show" />
+    </div>
+
+    <p class="small text-secondary">@Shown.Count() of @_items.Count items</p>
+
+    <div class="table-responsive table-card">
+        <table class="table table-hover align-middle items">
+            <thead>
+                <tr>
+                    <th>Item</th>
+                    <th>Summary</th>
+                    <th>Beginning balance</th>
+                    <th class="num">Ledger balance now</th>
+                    <th class="num">e-PINS stock</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var i in Shown)
+                {
+                    var ledger = LedgerOf(i.ItemId);
+                    var opening = _openings.GetValueOrDefault(i.ItemId);
+                    var mismatch = ledger.Quantity != i.StockOnHand;
+                    <tr @key="i.ItemId" class="@(i.IsActive ? "" : "is-inactive")">
+                        <td>
+                            <div class="fw-semibold">@i.Name</div>
+                            <div class="small text-secondary">
+                                @i.StockNo · @i.Unit@(string.IsNullOrWhiteSpace(i.Category) ? "" : $" · {i.Category}")@(i.IsActive ? "" : " · inactive")
+                            </div>
+                        </td>
+                        <td>
+                            <Dropdown TValue="string" Small="true" Class="group-pick" Label="@($"Summary for {i.Name}")" Options="RowGroupOptions"
+                                      Value="i.Group" ValueChanged="v => SetGroupAsync(i, v)" Disabled="_busy" />
+                        </td>
+                        <td>
+                            @if (opening is not null)
+                            {
+                                <div>@opening.Quantity.ToString("N0") for ₱@opening.Amount.ToString("N2")</div>
+                                <div class="small text-secondary">as of @opening.AsOf.ToString("MMM d, yyyy")@(opening.SetBy is null ? "" : $", by {opening.SetBy}")</div>
+                            }
+                            else
+                            {
+                                <span class="badge text-bg-light border">Not set</span>
+                            }
+                        </td>
+                        <td class="num">
+                            <div>@ledger.Quantity.ToString("N0") @@ ₱@ledger.UnitCost.ToString("N2")</div>
+                            <div class="small text-secondary">₱@ledger.Amount.ToString("N2")</div>
+                        </td>
+                        <td class="num">
+                            @i.StockOnHand.ToString("N0")
+                            @if (mismatch)
+                            {
+                                <div class="small text-danger" title="The ledger quantity should be the same as the e-PINS stock. Check the beginning balance, and any changes Finance saved on the ledger card.">
+                                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> differs by @((ledger.Quantity - i.StockOnHand).ToString("+#,##0;-#,##0"))
+                                </div>
+                            }
+                        </td>
+                        <td class="text-end">
+                            <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" @onclick="() => OpenEditor(i)"
+                                    title="@(opening is null ? "Enter the beginning balance" : "Edit the beginning balance")">
+                                @(opening is null ? "Set balance" : "Edit")
+                            </button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@if (_editing is { } item)
+{
+    var unit = _qty is > 0 && _amount is >= 0 ? MovingAverageLedger.Round2(_amount.Value / _qty.Value) : (decimal?)null;
+    <div class="sheet-backdrop" @onclick="CloseEditor"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+        <h2 id="sheet-title">Beginning balance</h2>
+        <p class="text-secondary mb-3">@item.Name · Stock No. @item.StockNo · @item.Unit</p>
+        <p class="small">
+            Enter the balance from Finance's ledger card at the <strong>start</strong> of the date below, like the
+            "Beginning Balance" line of the card. e-PINS movements from that date on are added to it; earlier movements are left out.
+        </p>
+
+        <div class="row g-3">
+            <div class="col-sm-4">
+                <label class="form-label" for="asof">As of</label>
+                <input id="asof" class="form-control" type="date" autocomplete="off" @bind="_asOf" />
+            </div>
+            <div class="col-sm-4">
+                <label class="form-label" for="qty">Quantity</label>
+                <input id="qty" class="form-control" type="number" min="0" step="1" autocomplete="off" @bind="_qty" />
+            </div>
+            <div class="col-sm-4">
+                <label class="form-label" for="amt">Amount (₱)</label>
+                <input id="amt" class="form-control" type="number" min="0" step="0.01" autocomplete="off" @bind="_amount" />
+            </div>
+        </div>
+        <p class="small text-secondary mt-2 mb-0">Unit cost: @(unit is { } u ? $"₱{u:N2}" : "—") (amount ÷ quantity, rounded like the card)</p>
+
+        @if (_editError is not null)
+        {
+            <div class="callout is-bad mt-3" role="alert"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i><p>@_editError</p></div>
+        }
+
+        <div class="d-flex flex-wrap gap-2 justify-content-end mt-4">
+            @if (_openings.ContainsKey(item.ItemId))
+            {
+                <button type="button" class="btn btn-outline-danger me-auto" @onclick="ClearOpeningAsync" disabled="@_busy">Remove beginning balance</button>
+            }
+            <button type="button" class="btn btn-outline-secondary" @onclick="CloseEditor" disabled="@_busy">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="SaveOpeningAsync" disabled="@_busy">Save</button>
+        </div>
+    </div>
+}
+
+@if (_toast is not null)
+{
+    <div class="toast-note" role="status" @key="_toastVersion">
+        <ModalIcon Kind="ModalKind.Success" Small="true" />
+        <p>@_toast</p>
+    </div>
+}
+
+<StatusModal @ref="_modal" />
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+
+    private List<FinanceItem>? _items;
+    private Dictionary<int, ItemLedger> _ledgers = [];
+    private Dictionary<int, OpeningInfo> _openings = [];
+    private string _search = "", _groupFilter = "", _show = "";
+    private string? _error, _editError, _toast;
+    private int _toastVersion;
+    private bool _busy;
+    private StatusModal? _modal;
+
+    private FinanceItem? _editing;
+    private DateOnly _asOf;
+    private int? _qty;
+    private decimal? _amount;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            if (!await Data.SchemaReadyAsync())
+            {
+                _error = "The database isn't ready for e-LEDGER yet. Ask AMS to run database update 022 (022_finance_ledger.sql).";
+                return;
+            }
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = "The items couldn't be loaded. Reload the page. If it keeps happening, tell AMS.";
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _items = await Data.ItemsAsync();
+        _ledgers = await Data.LedgersAsync();
+        _openings = await Data.OpeningsAsync();
+    }
+
+    private MovingAverageLedger LedgerOf(int itemId) => (_ledgers.GetValueOrDefault(itemId) ?? ItemLedger.Empty).Ledger;
+
+    private IEnumerable<FinanceItem> Shown => Matching(_groupFilter, _show);
+
+    /// The items the search and the two filters show.
+    private IEnumerable<FinanceItem> Matching(string group, string show)
+    {
+        var q = _search.Trim();
+        return (_items ?? [])
+            .Where(i => q.Length == 0 || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || i.StockNo.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .Where(i => group.Length == 0 || i.Group == group)
+            .Where(i => show switch
+            {
+                "missing" => LedgerData.NeedsOpening(i, LedgerOf(i.ItemId), _openings.ContainsKey(i.ItemId)),
+                "mismatch" => LedgerOf(i.ItemId).Quantity != i.StockOnHand,
+                "inactive" => !i.IsActive,
+                _ => i.IsActive,
+            });
+    }
+
+    // The dropdowns' choices. The numbers on the right are how many items each choice would show.
+    private static readonly List<DropdownOption<string>> RowGroupOptions =
+    [
+        new(FinanceGroup.Office, FinanceGroup.Title(FinanceGroup.Office), "bi-paperclip", Tone: DropdownTone.Office),
+        new(FinanceGroup.Other, FinanceGroup.Title(FinanceGroup.Other), "bi-droplet-half", Tone: DropdownTone.Other),
+    ];
+
+    private List<DropdownOption<string>> GroupFilterOptions =>
+    [
+        new("", "Both summaries", "bi-grid-3x3-gap", Count("", _show), DropdownTone.Navy),
+        new(FinanceGroup.Office, FinanceGroup.Title(FinanceGroup.Office), "bi-paperclip", Count(FinanceGroup.Office, _show), DropdownTone.Office),
+        new(FinanceGroup.Other, FinanceGroup.Title(FinanceGroup.Other), "bi-droplet-half", Count(FinanceGroup.Other, _show), DropdownTone.Other),
+    ];
+
+    private List<DropdownOption<string>> ShowOptions =>
+    [
+        new("", "All items", "bi-list-ul", Count(_groupFilter, ""), DropdownTone.Navy),
+        new("missing", "In use, no beginning balance yet", "bi-hourglass-split", Count(_groupFilter, "missing"), DropdownTone.Warn),
+        new("mismatch", "Ledger doesn't match e-PINS stock", "bi-exclamation-triangle", Count(_groupFilter, "mismatch"), DropdownTone.Bad),
+        new("inactive", "Inactive items", "bi-archive", Count(_groupFilter, "inactive"), DropdownTone.Muted),
+    ];
+
+    private string Count(string group, string show) => Matching(group, show).Count().ToString("N0");
+
+    private async Task<uint> UserIdAsync() =>
+        uint.TryParse((await AuthState).User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
+
+    private string? Ip => HttpAccessor.HttpContext?.Connection.RemoteIpAddress?.ToString();
+
+    private async Task SetGroupAsync(FinanceItem item, string? value)
+    {
+        if (FinanceGroup.Parse(value) is not { } group || group == item.Group || _items is null) return;
+        _busy = true;
+        try
+        {
+            await Data.SetGroupAsync(item.ItemId, group, await UserIdAsync(), Ip);
+            var at = _items.FindIndex(i => i.ItemId == item.ItemId);
+            if (at >= 0) _items[at] = item with { Group = group };
+            ShowToast($"{item.Name} is now under {FinanceGroup.Title(group)}.");
+        }
+        catch (Exception)
+        {
+            _modal?.Fail($"{item.Name} wasn't moved",
+                $"It's still under {FinanceGroup.Title(item.Group)}. Check the internet connection, then try again.");
+        }
+        finally { _busy = false; }
+    }
+
+    /// A short note in the corner that goes away by itself, for quick changes.
+    private void ShowToast(string message)
+    {
+        _toast = message;
+        var version = ++_toastVersion;
+        _ = HideToastLaterAsync(version);
+    }
+
+    private async Task HideToastLaterAsync(int version)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        if (version != _toastVersion) return;   // a newer note is showing
+        _toast = null;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void OpenEditor(FinanceItem item)
+    {
+        _editing = item;
+        _editError = null;
+        if (_openings.GetValueOrDefault(item.ItemId) is { } o)
+        {
+            (_asOf, _qty, _amount) = (o.AsOf, o.Quantity, o.Amount);
+        }
+        else
+        {
+            _asOf = new DateOnly(PhTime.Now.Year, 1, 1);
+            (_qty, _amount) = (null, null);
+        }
+    }
+
+    private void CloseEditor()
+    {
+        if (!_busy) _editing = null;
+    }
+
+    private async Task SaveOpeningAsync()
+    {
+        if (_editing is not { } item || _modal is null) return;
+        // Mistakes in the boxes are shown next to them, in the form
+        if (_qty is null || _amount is null) { _editError = "Enter both the quantity and the amount (use 0 and 0.00 for none)."; return; }
+        var (asOf, qty, amount) = (_asOf, _qty.Value, _amount.Value);
+        _busy = true; _editError = null;
+        try
+        {
+            var problem = await _modal.WorkAsync("Saving the beginning balance", $"{item.Name}. Working out its ledger again from {asOf:MMMM d, yyyy}.",
+                async () => await Data.SetOpeningAsync(item.ItemId, asOf, qty, amount, await UserIdAsync(), Ip));
+            if (problem is not null)
+            {
+                _modal.Hide();
+                _editError = problem;
+                return;
+            }
+            await LoadAsync();
+            _editing = null;
+            var ledger = LedgerOf(item.ItemId);
+            var differs = ledger.Quantity == item.StockOnHand ? ""
+                : $" Note: its ledger balance is now {ledger.Quantity:N0}, but e-PINS stock is {item.StockOnHand:N0}. Check the figures.";
+            _modal.Success("Beginning balance saved",
+                $"{item.Name}: {qty:N0} for ₱{amount:N2} as of {asOf:MMMM d, yyyy}. Its ledger card and the summaries now start from it.{differs}");
+        }
+        catch (Exception)
+        {
+            _modal.Fail("The beginning balance wasn't saved", "Nothing was changed. Check the internet connection, then try again.");
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ClearOpeningAsync()
+    {
+        if (_editing is not { } item || _modal is null) return;
+        var sure = await _modal.ConfirmAsync("Remove the beginning balance?",
+            $"{item.Name}'s ledger card will start from its first e-PINS movement instead. You can enter it again later.", "Remove");
+        if (!sure) return;
+        _busy = true; _editError = null;
+        try
+        {
+            await _modal.WorkAsync("Removing the beginning balance", $"{item.Name}. Working out its ledger again.",
+                async () => await Data.ClearOpeningAsync(item.ItemId, await UserIdAsync(), Ip));
+            await LoadAsync();
+            _editing = null;
+            _modal.Success("Beginning balance removed", $"{item.Name}'s ledger card now starts from its first e-PINS movement.");
+        }
+        catch (Exception)
+        {
+            _modal.Fail("The beginning balance wasn't removed", "Nothing was changed. Check the internet connection, then try again.");
+        }
+        finally { _busy = false; }
+    }
+}

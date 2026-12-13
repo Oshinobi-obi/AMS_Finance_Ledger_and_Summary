@@ -1,0 +1,58 @@
+﻿@inherits LayoutComponentBase
+@inject NavigationManager Navigation
+
+<div class="app">
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a class="brand" href="/">
+                <img src="images/deped-ncr-seal.png" alt="" width="34" height="34" />
+                <span>
+                    <strong>e-LEDGER</strong>
+                    <small>Supplies Ledger Cards &amp; Summaries</small>
+                </span>
+            </a>
+            <nav class="mainnav" aria-label="Main">
+                <NavLink href="" Match="NavLinkMatch.All"><i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i> Ledger &amp; Summaries</NavLink>
+                <NavLink href="items"><i class="bi bi-box-seam" aria-hidden="true"></i> Items &amp; Beginning Balances</NavLink>
+            </nav>
+            <AuthorizeView>
+                <div class="userbox">
+                    <span class="username" title="@context.User.Identity?.Name">
+                        <i class="bi bi-person-circle" aria-hidden="true"></i> @context.User.FindFirstValue("FullName")
+                    </span>
+                    @* target="_top": a plain page, so the browser opens it, not Blazor (which would need two clicks on Back) *@
+                    <a class="btn btn-sm btn-outline-light" href="account/password" target="_top">Change password</a>
+                    <form method="post" action="/account/logout" class="d-inline" autocomplete="off">
+                        <AntiforgeryToken />
+                        <button type="submit" class="btn btn-sm btn-light">Sign out</button>
+                    </form>
+                </div>
+            </AuthorizeView>
+        </div>
+    </header>
+
+    <main class="page">
+        @Body
+    </main>
+
+    <footer class="foot">
+        <div class="foot-inner">
+            <div class="foot-org">
+                <img src="images/deped-ncr-seal.png" alt="" width="24" height="24" />
+                <span>&copy; @PhTime.Now.Year Asset Management Section, DepEd NCR &middot; Figures come from e-PINS stock records</span>
+            </div>
+            <CreditLine />
+        </div>
+    </footer>
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // An account with a password set by the Super Admin chooses its own first
+        if (AuthState is not null && (await AuthState).User.FindFirstValue("MustChangePassword") == "1")
+            Navigation.NavigateTo("/account/password?required=true", forceLoad: true);
+    }
+}

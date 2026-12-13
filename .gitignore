@@ -1,0 +1,36 @@
+## AMS Finance Ledger & Summary
+
+# Secrets: connection strings and passwords never go to GitHub.
+# (Local development uses User Secrets, which live outside the project.)
+appsettings.Production.json
+appsettings.Staging.json
+appsettings.*.local.json
+**/appsettings.Production.json
+*.env
+.env
+
+# Files the running site creates
+**/App_Data/
+**/logs/
+*.log
+
+# Database dumps and Excel files downloaded while testing (they contain Finance figures)
+*.sql
+*.sql.gz
+*.sql.zip
+*.xlsx
+*.xls
+
+# Build results and editor files
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Pp]ublish/
+*.pubxml
+*.pubxml.user
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates

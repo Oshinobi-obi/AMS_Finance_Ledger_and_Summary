@@ -1,0 +1,229 @@
+@* A dropdown that matches the site, in place of the browser's plain <select>: the choice with its icon,
+   and a list that opens below it (or above, near the bottom of the screen) with icons, notes and a check
+   on the current choice. Keys work like a select: arrows, Home/End, Enter or Space to pick, Esc to close,
+   and a letter jumps to the next choice starting with it. *@
+@typeparam TValue
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="dd @(_open ? "is-open" : "") @(Small ? "is-sm" : "") @Class" @ref="_root">
+    <div class="dd-toggle" id="@ToggleId" role="combobox" tabindex="@(Disabled ? "-1" : "0")"
+         aria-haspopup="listbox" aria-expanded="@(_open ? "true" : "false")" aria-controls="@ListId"
+         aria-label="@Label" aria-labelledby="@LabelledBy" aria-disabled="@(Disabled ? "true" : null)"
+         aria-activedescendant="@(_open && _active >= 0 ? OptionId(_active) : null)"
+         title="@Title" @onclick="ToggleAsync" @onkeydown="KeyAsync">
+        @if (Current is { } shown)
+        {
+            @if (shown.Icon is not null)
+            {
+                <span class="dd-icon @ToneClass(shown.Tone)"><i class="bi @shown.Icon" aria-hidden="true"></i></span>
+            }
+            <span class="dd-text">@shown.Text</span>
+        }
+        else
+        {
+            <span class="dd-text is-placeholder">@Placeholder</span>
+        }
+        <i class="bi bi-chevron-down dd-chevron" aria-hidden="true"></i>
+    </div>
+
+    @if (_open)
+    {
+        @* mousedown is stopped so the focus stays on the dropdown while a choice is clicked *@
+        <ul class="dd-menu" id="@ListId" role="listbox" aria-label="@Label" aria-labelledby="@LabelledBy" @onmousedown:preventDefault="true">
+            @for (var n = 0; n < Options.Count; n++)
+            {
+                var index = n;
+                var option = Options[n];
+                var chosen = Same(option.Value, Value);
+                <li id="@OptionId(index)" role="option" aria-selected="@(chosen ? "true" : "false")"
+                    class="dd-option @(chosen ? "is-chosen" : "") @(index == _active ? "is-active" : "")"
+                    @onclick="() => ChooseAsync(index)">
+                    @if (option.Icon is not null)
+                    {
+                        <span class="dd-icon @ToneClass(option.Tone)"><i class="bi @option.Icon" aria-hidden="true"></i></span>
+                    }
+                    <span class="dd-option-text">@option.Text</span>
+                    @if (option.Hint is not null)
+                    {
+                        <span class="dd-hint">@option.Hint</span>
+                    }
+                    <i class="bi bi-check-lg dd-check" aria-hidden="true"></i>
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    private static int _made;
+    private readonly string _uid = $"dd{Interlocked.Increment(ref _made)}";
+    private ElementReference _root;
+    private DotNetObjectReference<Dropdown<TValue>>? _self;
+    private bool _open, _justOpened, _reveal, _toldJs;
+    private int _active = -1;
+
+    [Parameter, EditorRequired] public IReadOnlyList<DropdownOption<TValue>> Options { get; set; } = [];
+    [Parameter] public TValue? Value { get; set; }
+    [Parameter] public EventCallback<TValue> ValueChanged { get; set; }
+    /// The dropdown's name for screen readers when there's no label on the page (otherwise use LabelledBy).
+    [Parameter] public string? Label { get; set; }
+    /// The id of the label on the page that names the dropdown.
+    [Parameter] public string? LabelledBy { get; set; }
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string Placeholder { get; set; } = "Choose…";
+    [Parameter] public bool Disabled { get; set; }
+    /// The smaller size, for a dropdown inside a table row.
+    [Parameter] public bool Small { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private string ToggleId => Id ?? _uid;
+    private string ListId => $"{_uid}-list";
+    private string OptionId(int index) => $"{_uid}-o{index}";
+    private DropdownOption<TValue>? Current => Options.FirstOrDefault(o => Same(o.Value, Value));
+    private int ChosenIndex => Options.ToList().FindIndex(o => Same(o.Value, Value));
+    private static bool Same(TValue? a, TValue? b) => EqualityComparer<TValue>.Default.Equals(a, b);
+
+    private static string ToneClass(DropdownTone tone) => tone switch
+    {
+        DropdownTone.Office => "is-office",
+        DropdownTone.Other => "is-other",
+        DropdownTone.Warn => "is-warn",
+        DropdownTone.Bad => "is-bad",
+        DropdownTone.Muted => "is-muted",
+        DropdownTone.Navy => "is-navy",
+        _ => "",
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (Disabled && _open) _open = false;
+    }
+
+    private Task ToggleAsync() => Disabled ? Task.CompletedTask : _open ? CloseAsync() : OpenAsync(Math.Max(0, ChosenIndex));
+
+    private Task OpenAsync(int active)
+    {
+        if (Options.Count == 0) return Task.CompletedTask;
+        _open = true;
+        _justOpened = true;
+        _active = Math.Clamp(active, 0, Options.Count - 1);
+        return Task.CompletedTask;
+    }
+
+    private async Task CloseAsync()
+    {
+        _open = false;
+        _active = -1;
+        await ForgetAsync();
+    }
+
+    private void MoveTo(int index)
+    {
+        _active = Math.Clamp(index, 0, Options.Count - 1);
+        _reveal = true;
+    }
+
+    private async Task ChooseAsync(int index)
+    {
+        if (index < 0 || index >= Options.Count) return;
+        var value = Options[index].Value;
+        _open = false;
+        _active = -1;
+        if (!Same(value, Value)) await ValueChanged.InvokeAsync(value);
+        await ForgetAsync();
+    }
+
+    private async Task KeyAsync(KeyboardEventArgs e)
+    {
+        if (Disabled || Options.Count == 0) return;
+        var last = Options.Count - 1;
+        if (!_open)
+        {
+            switch (e.Key)
+            {
+                case "ArrowDown" or "ArrowUp" or "Enter" or " ": await OpenAsync(Math.Max(0, ChosenIndex)); break;
+                case "Home": await OpenAsync(0); break;
+                case "End": await OpenAsync(last); break;
+                default:
+                    if (NextStartingWith(e.Key, Math.Max(0, ChosenIndex) + 1) is { } hit) await OpenAsync(hit);
+                    break;
+            }
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case "ArrowDown": MoveTo(_active + 1); break;
+            case "ArrowUp": MoveTo(_active - 1); break;
+            case "Home": MoveTo(0); break;
+            case "End": MoveTo(last); break;
+            case "PageDown": MoveTo(_active + 6); break;
+            case "PageUp": MoveTo(_active - 6); break;
+            case "Enter" or " ": await ChooseAsync(_active); break;
+            case "Escape" or "Tab": await CloseAsync(); break;
+            default:
+                if (NextStartingWith(e.Key, _active + 1) is { } hit) MoveTo(hit);
+                break;
+        }
+    }
+
+    /// A letter or digit jumps to the next choice that starts with it, going round to the top.
+    private int? NextStartingWith(string key, int from)
+    {
+        if (key.Length != 1 || !char.IsLetterOrDigit(key[0])) return null;
+        for (var step = 0; step < Options.Count; step++)
+        {
+            var index = (from + step) % Options.Count;
+            if (Options[index].Text.StartsWith(key, StringComparison.OrdinalIgnoreCase)) return index;
+        }
+        return null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            if (_justOpened && _open)
+            {
+                _justOpened = false;
+                _reveal = false;
+                _self ??= DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("amsFinance.dd.open", _root, _self);   // places it, and closes it on a click or Tab elsewhere
+                _toldJs = true;
+            }
+            else if (_reveal && _open)
+            {
+                _reveal = false;
+                await JS.InvokeVoidAsync("amsFinance.dd.reveal", _root);
+            }
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// Called by finance.js after a click or a Tab outside the open list.
+    [JSInvokable]
+    public Task Dismiss() => InvokeAsync(() =>
+    {
+        _toldJs = false;
+        if (!_open) return;
+        _open = false;
+        _active = -1;
+        StateHasChanged();
+    });
+
+    private async Task ForgetAsync()
+    {
+        if (!_toldJs) return;
+        _toldJs = false;
+        try { await JS.InvokeVoidAsync("amsFinance.dd.close", _root); }
+        catch (JSDisconnectedException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await ForgetAsync();
+        _self?.Dispose();
+    }
+}

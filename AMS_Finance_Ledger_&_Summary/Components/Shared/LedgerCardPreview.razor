@@ -1,0 +1,526 @@
+@* The ledger card drawn the way the Excel file looks (Services/LedgerExcel.cs, like Finance's template):
+   same columns, colors, fonts and number formats, with the workbook's two sheets as tabs at the bottom.
+   The numbers come from the same moving average ledger as the file, so the preview and the file agree.
+   Finance can move, change and take out rows here (LedgerEdits.cs). The costs and balances follow right away,
+   but nothing is kept until Save, and e-PINS itself never changes. *@
+@using System.Globalization
+@using System.Collections.Immutable
+@inject LedgerData Data
+@inject IHttpContextAccessor HttpAccessor
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@if (CanEdit)
+{
+    <NavigationLock ConfirmExternalNavigation="HasChanges" OnBeforeInternalNavigation="ConfirmLeavingAsync" />
+
+    <div class="card-edit">
+        <p class="card-edit-note" role="status">
+            @if (HasChanges)
+            {
+                <i class="bi bi-pencil-square" aria-hidden="true"></i> <span>You have changes that aren't saved yet.</span>
+            }
+            else if (_edits.SavedAt is { } savedAt)
+            {
+                <i class="bi bi-person-check" aria-hidden="true"></i>
+                <span>Changed by @(_edits.SavedBy ?? "Finance") on @savedAt.ToString("MMMM d, yyyy, h:mm tt", Inv). Point at a highlighted value to see what e-PINS has.</span>
+            }
+            else
+            {
+                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                <span>Drag <i class="bi bi-grip-vertical" aria-hidden="true"></i><span class="visually-hidden">the handle</span> to move a row, or use its pencil and bin. e-PINS doesn't change.</span>
+            }
+        </p>
+        <div class="card-edit-actions">
+            @if (!_edits.IsEmpty)
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="FollowEpins" disabled="@_busy"
+                        title="Take all of Finance's changes off this card. It's kept only after you save.">Back to the e-PINS version</button>
+            }
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => OnReload.InvokeAsync()" disabled="@(!HasChanges || _busy)">Undo changes</button>
+            <button type="button" class="btn btn-sm btn-primary" @onclick="SaveAsync" disabled="@(!HasChanges || _busy)">
+                <i class="bi bi-floppy" aria-hidden="true"></i> Save changes
+            </button>
+        </div>
+    </div>
+    @if (_problem is not null)
+    {
+        <div class="callout is-bad" role="alert"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i><p>@_problem</p></div>
+    }
+    @if (Warning is { } warning)
+    {
+        <div class="callout is-info" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><p>@warning</p></div>
+    }
+}
+
+<div class="xl-book">
+    <div class="xl-scroll">
+        @if (_tab == Tab.Card)
+        {
+            <div class="xl-page is-card @(CanEdit ? "is-editable" : "")">
+                <table class="xl-sheet xl-card" aria-label="Supplies Ledger Card of @Item.Name, @Year">
+                    <colgroup>
+                        @foreach (var w in CardWidths)
+                        {
+                            <col style="width:@(w.ToString("0.##", Inv))%" />
+                        }
+                    </colgroup>
+
+                    <tbody class="xl-top">
+                        <tr><td colspan="11" class="xl-seal"><img src="images/deped-ncr-seal.png" alt="DepEd NCR seal" width="46" height="46" /></td></tr>
+                        <tr><td colspan="11" class="xl-title">SUPPLIES LEDGER CARD</td></tr>
+                        <tr><td colspan="11" class="xl-dept">Department of Education - NCR</td></tr>
+                        <tr class="xl-gap"><td colspan="11"></td></tr>
+                        <tr><td class="xl-label">Stock No.:</td><td class="xl-field">@Item.StockNo</td><td colspan="9"></td></tr>
+                        <tr><td class="xl-label">Item:</td><td class="xl-field has-top">@Item.Name</td><td colspan="9"></td></tr>
+                        <tr>
+                            <td class="xl-label">Description:</td>
+                            <td class="xl-field has-top @((Item.Specifications?.Length ?? 0) > 30 ? "is-left" : "")">@Item.Specifications</td>
+                            <td colspan="9"></td>
+                        </tr>
+                        <tr><td colspan="2"></td><td colspan="6"></td><td colspan="3" class="xl-update">**update unit cost for every RECEIPT</td></tr>
+                        <tr><td class="xl-label">Unit of Measurement:</td><td class="xl-field">@Item.Unit</td><td colspan="6"></td><td colspan="3" class="xl-method">* Moving Average Method</td></tr>
+                        <tr class="xl-gap is-small"><td colspan="11"></td></tr>
+                    </tbody>
+
+                    <tbody class="xl-head">
+                        <tr>
+                            <th rowspan="2" scope="col" class="h-black edge-l">DATE</th>
+                            <th rowspan="2" scope="col" class="h-black sep">REFERENCE</th>
+                            <th colspan="3" scope="colgroup" class="h-green sep">RECEIPT</th>
+                            <th colspan="3" scope="colgroup" class="h-blue sep">ISSUED</th>
+                            <th colspan="3" scope="colgroup" class="h-orange edge-r">BALANCE</th>
+                        </tr>
+                        <tr>
+                            <th scope="col" class="s-green">Quantity</th><th scope="col" class="s-green">Unit Cost</th><th scope="col" class="s-green sep">Total Cost</th>
+                            <th scope="col" class="s-blue">Quantity</th><th scope="col" class="s-blue">Unit Cost</th><th scope="col" class="s-blue sep">Total Cost</th>
+                            <th scope="col" class="s-orange">Quantity</th><th scope="col" class="s-orange">Unit Cost</th><th scope="col" class="s-orange edge-r">Total Cost</th>
+                        </tr>
+                    </tbody>
+
+                    <tbody class="xl-body">
+                        <tr>
+                            <td class="xl-begin">@BeginningLabel</td><td></td>
+                            <td></td><td></td><td></td>
+                            <td></td><td></td><td></td>
+                            <td class="c">@Count(_begin.Quantity)</td>
+                            <td class="c @Neg(_begin.UnitCost)">@Money(_begin.UnitCost)</td>
+                            <td class="r @Neg(_begin.Amount)">@Money(_begin.Amount)</td>
+                        </tr>
+                        @foreach (var l in _lines)
+                        {
+                            var isIn = LedgerEdits.IsIn(l);
+                            var epins = _epins.First(e => e.Key == l.Key);
+                            var isOpen = _openKey == l.Key;
+                            <tr @key="l.Key" data-key="@l.Key" class="@(isOpen ? "is-open" : "")">
+                                <td>
+                                    @if (CanEdit)
+                                    {
+                                        @RowTools(l, isOpen)
+                                    }
+                                    @if (isOpen)
+                                    {
+                                        <select class="xl-input" aria-label="Month" @bind:get="l.Date.Month" @bind:set="m => Change(l, e => e with { Date = new DateOnly(Year, m, 1) })">
+                                            @for (var m = _begin.AsOf?.Month ?? 1; m <= LedgerData.LastMonth(Year); m++)
+                                            {
+                                                <option value="@m">@MonthYear(new DateOnly(Year, m, 1))</option>
+                                            }
+                                        </select>
+                                    }
+                                    else
+                                    {
+                                        @Value(MonthYear(l.Date), MonthYear(epins.Date))
+                                    }
+                                </td>
+                                <td class="xl-ref">
+                                    @if (isOpen)
+                                    {
+                                        <input class="xl-input" type="text" maxlength="@LedgerEdits.MaxReference" autocomplete="off" aria-label="Reference"
+                                               @bind:get="l.Reference" @bind:set="v => Change(l, e => e with { Reference = v?.Trim() })" />
+                                    }
+                                    else
+                                    {
+                                        @Value(l.Reference, epins.Reference)
+                                    }
+                                </td>
+                                <td class="c">@(isIn ? Quantity(l, epins, isOpen) : null)</td>
+                                <td class="c">
+                                    @if (isOpen && l.Kind == LedgerLine.Receipt)
+                                    {
+                                        <input class="xl-input" type="number" min="0.01" step="0.01" autocomplete="off" aria-label="Unit cost"
+                                               @bind:get="(decimal?)l.ReceiptUnitCost" @bind:set="v => Change(l, e => e with { UnitCost = v })" />
+                                    }
+                                    else if (isIn)
+                                    {
+                                        @Value(Amount(l.ReceiptUnitCost), Amount(l.CostFollows ? l.ReceiptUnitCost : epins.ReceiptUnitCost))
+                                    }
+                                </td>
+                                <td class="r">@(isIn ? Amount(l.ReceiptTotal) : "")</td>
+                                <td class="c">@(isIn ? null : Quantity(l, epins, isOpen))</td>
+                                <td class="c">@HideZero(l.IssueUnitCost)</td>
+                                <td class="r">@HideZero(l.IssueTotal)</td>
+                                <td class="c">@Count(l.BalanceQty)</td>
+                                <td class="c @Neg(l.BalanceUnitCost)">@Money(l.BalanceUnitCost)</td>
+                                <td class="r @Neg(l.BalanceTotal)">@Money(l.BalanceTotal)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (_removed.Count > 0)
+                {
+                    <div class="xl-removed">
+                        <h3>Taken out of this card</h3>
+                        <ul>
+                            @foreach (var l in _removed)
+                            {
+                                <li @key="l.Key">
+                                    <span>@MonthYear(l.Date), @l.Reference: @(LedgerEdits.IsIn(l) ? "received" : "issued") @Count(LedgerEdits.QuantityOf(l)) in e-PINS</span>
+                                    <button type="button" id="@Id(l, "back")" class="btn btn-sm btn-outline-secondary" aria-label="Put back @l.Reference"
+                                            @onclick="() => SetRemoved(l, false)">Put back</button>
+                                </li>
+                            }
+                        </ul>
+                    </div>
+                }
+                @if (_lines.Count == 0 && _removed.Count == 0)
+                {
+                    <p class="xl-note">No deliveries or issues in @Year yet.</p>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="xl-page is-summary">
+                <table class="xl-sheet xl-sum" aria-label="Summary of @Item.Name, @Year">
+                    <colgroup>
+                        @foreach (var w in SummaryWidths)
+                        {
+                            <col style="width:@(w.ToString("0.##", Inv))%" />
+                        }
+                    </colgroup>
+                    <tbody class="xl-top">
+                        <tr><td colspan="8" class="xl-sum-name">@Item.Name</td></tr>
+                        <tr class="xl-gap"><td colspan="8"></td></tr>
+                    </tbody>
+                    <tbody class="xl-head">
+                        <tr>
+                            <th rowspan="2" scope="col" class="h-black">DESCRIPTION</th>
+                            <th colspan="2" scope="colgroup" class="h-green">RECEIVED</th>
+                            <th colspan="2" scope="colgroup" class="h-blue">ISSUED</th>
+                            <th colspan="3" scope="colgroup" class="h-orange">BALANCE</th>
+                        </tr>
+                        <tr>
+                            <th scope="col" class="s-green2">Qty</th><th scope="col" class="s-green2">Amount</th>
+                            <th scope="col" class="s-blue2">Qty</th><th scope="col" class="s-blue2">Amount</th>
+                            <th scope="col" class="s-orange">Qty</th><th scope="col" class="s-orange">Unit Cost</th><th scope="col" class="s-orange">Amount</th>
+                        </tr>
+                    </tbody>
+                    <tbody class="xl-body">
+                        <tr>
+                            <td class="xl-italic">Beginning Inventory, @Year</td>
+                            <td></td><td></td><td></td><td></td>
+                            <td class="c @Neg(_begin.Quantity)">@Count(_begin.Quantity)</td>
+                            <td class="c">@Amount(_begin.UnitCost)</td>
+                            <td class="r @Neg(_begin.Amount)">@Money(_begin.Amount)</td>
+                        </tr>
+                        @foreach (var m in _months)
+                        {
+                            <tr>
+                                <td>@m.Name</td>
+                                <td class="c @Neg(m.ReceivedQty)">@Count(m.ReceivedQty)</td>
+                                <td class="c @Neg(m.ReceivedAmount)">@Money(m.ReceivedAmount)</td>
+                                <td class="c @Neg(m.IssuedQty)">@Count(m.IssuedQty)</td>
+                                <td class="c @Neg(m.IssuedAmount)">@Money(m.IssuedAmount)</td>
+                                <td class="c @Neg(m.Quantity)">@Count(m.Quantity)</td>
+                                <td class="c">@Amount(m.UnitCost)</td>
+                                <td class="r @Neg(m.Amount)">@Money(m.Amount)</td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tbody class="xl-end">
+                        <tr>
+                            @* B to E of this row are empty in the file, so the label runs across them there too *@
+                            <td colspan="5">Ending Balance for the year @Year</td>
+                            <td class="c @Neg(_end.Quantity)">@Count(_end.Quantity)</td>
+                            <td class="c">@Amount(_end.UnitCost)</td>
+                            <td class="r @Neg(_end.Amount)">@Money(_end.Amount)</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+
+    <div class="xl-tabs" role="tablist" aria-label="Sheets">
+        <button type="button" role="tab" class="xl-tab @(_tab == Tab.Card ? "is-active" : "")" aria-selected="@(_tab == Tab.Card ? "true" : "false")"
+                @onclick="() => _tab = Tab.Card">@LedgerExcel.SheetName(Item.Name)</button>
+        <button type="button" role="tab" class="xl-tab @(_tab == Tab.Summary ? "is-active" : "")" aria-selected="@(_tab == Tab.Summary ? "true" : "false")"
+                @onclick="() => _tab = Tab.Summary">Summary</button>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+    [Parameter, EditorRequired] public FinanceItem Item { get; set; } = default!;
+    [Parameter, EditorRequired] public ItemLedger Source { get; set; } = default!;
+    [Parameter, EditorRequired] public int Year { get; set; }
+    [Parameter] public bool CanEdit { get; set; }
+    /// The page's message box.
+    [Parameter] public StatusModal? Modal { get; set; }
+    /// Asks the page to read this item again: after a save, and to undo.
+    [Parameter] public EventCallback OnReload { get; set; }
+
+    /// True while the card has changes that aren't saved.
+    public bool HasChanges { get; private set; }
+
+    private enum Tab { Card, Summary }
+    private sealed record MonthLine(string Name, int ReceivedQty, decimal ReceivedAmount, int IssuedQty, decimal IssuedAmount,
+                                    int Quantity, decimal UnitCost, decimal Amount);
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    // Column widths of the Excel sheets (B to L of the card, A to H of the Summary), as percentages
+    private static readonly double[] CardWidths = Percent(20.57, 29.14, 9.86, 10.14, 13.71, 10.14, 10.14, 13.86, 9.71, 10.14, 16.0);
+    private static readonly double[] SummaryWidths = Percent(27.14, 10.57, 12.57, 10.57, 12.57, 10.57, 10.57, 12.57);
+
+    private Tab _tab = Tab.Card;
+    private (int Quantity, decimal UnitCost, decimal Amount, DateOnly? AsOf) _begin;
+    private List<LedgerRow> _lines = [];
+    private List<MonthLine> _months = [];
+    private MonthLine _end = new("", 0, 0, 0, 0, 0, 0, 0);
+
+    private ItemLedger? _source;
+    private int _year;
+    private IReadOnlyList<LedgerRow> _epins = [];   // the year's lines as e-PINS has them
+    private List<LedgerRow> _removed = [];
+    private CardEdits _edits = new();
+    private string _saved = "";
+    private string? _openKey, _problem, _focusId;
+    private bool _busy;
+    private DotNetObjectReference<LedgerCardPreview>? _self;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_source, Source) && _year == Year) return;   // keeps the changes while the rest of the page redraws
+        (_source, _year) = (Source, Year);
+        (_openKey, _problem) = (null, null);
+        _epins = Source.Epins.RowsOf(Year).ToList();
+        var saved = LedgerEdits.Tidy(_epins, Source.Edits.GetValueOrDefault(Year) ?? new());
+        _saved = saved.ToJson();
+        Show(saved);
+    }
+
+    /// Draws the card with these changes.
+    private void Show(CardEdits edits)
+    {
+        _edits = LedgerEdits.Tidy(_epins, edits);
+        HasChanges = _edits.ToJson() != _saved;
+        _removed = LedgerEdits.Arrange(_epins, _edits).Where(l => _edits.Lines.GetValueOrDefault(l.Key) is { IsRemoved: true }).ToList();
+        var ledger = LedgerEdits.Apply(Source.Epins, new Dictionary<int, CardEdits>(Source.Edits) { [Year] = _edits });
+        _begin = ledger.YearBeginning(Year);
+        _lines = ledger.RowsOf(Year).ToList();
+
+        // The Summary sheet's formulas: monthly sums of the card, then the running balance
+        _months = [];
+        var (qty, amount) = (_begin.Quantity, _begin.Amount);
+        for (var m = 1; m <= 12; m++)
+        {
+            var month = _lines.Where(l => l.Date.Month == m).ToList();
+            var rq = month.Sum(l => l.ReceiptQty);
+            var ra = MovingAverageLedger.Round2(month.Sum(l => l.ReceiptTotal));
+            var iq = month.Sum(l => l.IssueQty);
+            var ia = MovingAverageLedger.Round2(month.Sum(l => l.IssueTotal));
+            qty += rq - iq;
+            amount += ra - ia;
+            var cost = qty > 0 ? MovingAverageLedger.Round2(amount / qty) : 0;
+            _months.Add(new MonthLine(new DateTime(Year, m, 1).ToString("MMMM", Inv), rq, ra, iq, ia, qty, cost, amount));
+        }
+        _end = _months[^1];
+    }
+
+    private void Change(LedgerRow line, Func<LineEdit, LineEdit> change)
+    {
+        var edit = change(_edits.Lines.GetValueOrDefault(line.Key) ?? new());
+        _problem = LedgerEdits.Problem(_epins.First(e => e.Key == line.Key), edit);
+        if (_problem is null) Show(_edits with { Lines = _edits.Lines.SetItem(line.Key, edit) });
+    }
+
+    /// An empty box goes back to the e-PINS quantity.
+    private void SetQuantity(LedgerRow line, decimal? quantity)
+    {
+        if (quantity is { } q && (q != decimal.Truncate(q) || Math.Abs(q) > int.MaxValue)) _problem = "The quantity must be a whole number, like 100.";
+        else Change(line, e => e with { Quantity = (int?)quantity });
+    }
+
+    private void SetRemoved(LedgerRow line, bool isRemoved)
+    {
+        Change(line, e => e with { IsRemoved = isRemoved });
+        _openKey = null;
+        _focusId = Id(line, isRemoved ? "back" : "grip");
+    }
+
+    private void Open(LedgerRow line, bool isOpen)
+    {
+        (_openKey, _problem) = (isOpen ? line.Key : null, null);
+        _focusId = Id(line, isOpen ? "quantity" : "edit");
+    }
+
+    /// One row up (-1) or down (1), for the arrow keys and the buttons of an open row.
+    private void MoveBy(LedgerRow line, int step, string focusOn)
+    {
+        var at = _lines.FindIndex(l => l.Key == line.Key);
+        if (at + step < 0 || at + step >= _lines.Count) return;
+        MoveAbove(line.Key, _lines.ElementAtOrDefault(step < 0 ? at - 1 : at + 2)?.Key);
+        _focusId = Id(line, focusOn);
+    }
+
+    private void MoveByKey(LedgerRow line, KeyboardEventArgs e)
+    {
+        if (e.Key is "ArrowUp" or "ArrowDown") MoveBy(line, e.Key == "ArrowUp" ? -1 : 1, "grip");
+    }
+
+    /// Puts a row just above another one, or at the bottom of the card.
+    private void MoveAbove(string key, string? nextKey)
+    {
+        var order = LedgerEdits.Arrange(_epins, _edits).Select(l => l.Key).ToImmutableList();
+        if (key == nextKey || !order.Contains(key)) return;
+        order = order.Remove(key);
+        var at = nextKey is null ? -1 : order.IndexOf(nextKey);
+        Show(_edits with { Order = at < 0 ? order.Add(key) : order.Insert(at, key) });
+    }
+
+    /// Called by finance.js when a row is dropped.
+    [JSInvokable]
+    public Task Drop(string key, string? nextKey) => InvokeAsync(() =>
+    {
+        if (!CanEdit || _busy) return;
+        MoveAbove(key, nextKey);
+        StateHasChanged();
+    });
+
+    private void FollowEpins()
+    {
+        (_openKey, _problem) = (null, null);
+        Show(_edits with { Order = null, Lines = _edits.Lines.Clear() });
+    }
+
+    private async Task SaveAsync()
+    {
+        if (Modal is null) return;
+        _busy = true;
+        (_openKey, _problem) = (null, null);
+        try
+        {
+            uint.TryParse((await AuthState).User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId);
+            var ip = HttpAccessor.HttpContext?.Connection.RemoteIpAddress?.ToString();
+            _problem = await Modal.WorkAsync("Saving the ledger card", $"{Item.Name}, {Year}.",
+                () => Data.SaveCardAsync(Item.ItemId, Year, _edits, userId, ip));
+        }
+        catch (Exception)
+        {
+            Modal.Fail("The ledger card wasn't saved", "Your changes are still on this page. Check the internet connection, then try again.");
+            return;
+        }
+        finally { _busy = false; }
+
+        if (_problem is not null)
+        {
+            Modal.Hide();
+            return;
+        }
+        await OnReload.InvokeAsync();
+        Modal.Success("Ledger card saved", $"The Excel card, the summaries and the next years of {Item.Name} now use it. e-PINS wasn't changed.");
+    }
+
+    private async Task ConfirmLeavingAsync(LocationChangingContext leaving)
+    {
+        if (!await MayLeaveAsync()) leaving.PreventNavigation();
+    }
+
+    /// True when there's nothing to save, or they choose to leave the changes behind.
+    public async Task<bool> MayLeaveAsync() =>
+        !HasChanges || Modal is null
+        || await Modal.ConfirmAsync("Leave without saving?", $"Your changes on the {Year} ledger card of {Item.Name} aren't saved yet.", "Don't save");
+
+    /// Something Finance should look at before saving.
+    private string? Warning
+    {
+        get
+        {
+            if (_edits.IsEmpty) return null;
+            if (_lines.FirstOrDefault(l => l.BalanceQty < 0) is { } below)
+                return $"The balance goes below 0 at {below.Reference}. Check the order of the rows and the quantities.";
+            var epins = Source.Epins.MonthOf(Year, 12).BalanceQty;
+            return _end.Quantity == epins ? null
+                : $"With these changes the card ends at {Count(_end.Quantity)}, but e-PINS counts {Count(epins)}.";
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            if (firstRender)
+            {
+                _self = DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("amsFinance.card.watch", _self);
+            }
+            if (_focusId is { } id)
+            {
+                _focusId = null;
+                await JS.InvokeVoidAsync("amsFinance.card.focus", id);   // the button that was pressed moved or is gone
+            }
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await JS.InvokeVoidAsync("amsFinance.card.watch", (object?)null); }
+        catch (JSDisconnectedException) { }
+        _self?.Dispose();
+    }
+
+    private static string Id(LedgerRow line, string part) => $"row-{line.Key}-{part}";
+
+    /// The buttons left of a row: move, change and take out, or up, down and done while it's open.
+    private RenderFragment RowTools(LedgerRow l, bool isOpen) => isOpen
+        ? @<span class="row-tools">
+              <button type="button" id="@Id(l, "up")" title="Move up" aria-label="Move @l.Reference up" @onclick='() => MoveBy(l, -1, "up")'><i class="bi bi-arrow-up" aria-hidden="true"></i></button>
+              <button type="button" id="@Id(l, "down")" title="Move down" aria-label="Move @l.Reference down" @onclick='() => MoveBy(l, 1, "down")'><i class="bi bi-arrow-down" aria-hidden="true"></i></button>
+              <button type="button" class="row-done" title="Done" aria-label="Done changing @l.Reference" @onclick="() => Open(l, false)"><i class="bi bi-check-lg" aria-hidden="true"></i></button>
+          </span>
+        : @<span class="row-tools">
+              <button type="button" id="@Id(l, "grip")" class="row-grip" title="Drag to move, or use the arrow keys" aria-label="Move @l.Reference, use the up and down arrow keys"
+                      @onkeydown="k => MoveByKey(l, k)"><i class="bi bi-grip-vertical" aria-hidden="true"></i></button>
+              <button type="button" id="@Id(l, "edit")" title="Change this row" aria-label="Change @l.Reference" @onclick="() => Open(l, true)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+              <button type="button" class="row-remove" title="Take out of the card" aria-label="Take @l.Reference out of the card" @onclick="() => SetRemoved(l, true)"><i class="bi bi-trash3" aria-hidden="true"></i></button>
+          </span>;
+
+    private RenderFragment Quantity(LedgerRow l, LedgerRow epins, bool isOpen) => isOpen
+        ? @<input id="@Id(l, "quantity")" class="xl-input" type="number" min="1" step="1" autocomplete="off" aria-label="@(LedgerEdits.IsIn(l) ? "Quantity received" : "Quantity issued")"
+                  @bind:get="(decimal?)LedgerEdits.QuantityOf(l)" @bind:set="v => SetQuantity(l, v)" />
+        : Value(Count(LedgerEdits.QuantityOf(l)), Count(LedgerEdits.QuantityOf(epins)));
+
+    /// A value of the card, highlighted when Finance changed it.
+    private static RenderFragment Value(string text, string epins) => text == epins
+        ? @<text>@text</text>
+        : @<span class="xl-changed" title="e-PINS: @epins">@text<span class="visually-hidden"> (e-PINS: @epins)</span></span>;
+
+    private static string MonthYear(DateOnly date) => date.ToString("MMMM yyyy", Inv);
+
+    private string BeginningLabel =>
+        _begin.AsOf is { } d && (d.Month, d.Day) != (1, 1) ? $"Beginning Balance, {d.ToString("MMM d, yyyy", Inv)}" : $"Beginning Balance {Year}";
+
+    private static double[] Percent(params double[] widths)
+    {
+        var total = widths.Sum();
+        return widths.Select(w => w / total * 100).ToArray();
+    }
+
+    // The Excel number formats: #,##0 for quantities, #,##0.00 for amounts, red with a minus when below zero
+    private static string Count(int n) => n.ToString("#,##0", Inv);
+    private static string Amount(decimal n) => n.ToString("#,##0.00", Inv);
+    private static string Money(decimal n) => n < 0 ? "-" + (-n).ToString("#,##0.00", Inv) : n.ToString("#,##0.00", Inv);
+    private static string HideZero(decimal n) => n == 0 ? "" : Amount(n);   // the template shows 0 in white
+    private static string Neg(decimal n) => n < 0 ? "neg" : "";
+}

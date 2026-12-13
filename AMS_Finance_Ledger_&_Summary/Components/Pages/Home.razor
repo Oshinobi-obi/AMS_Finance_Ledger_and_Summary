@@ -1,0 +1,328 @@
+﻿@page "/"
+@inject LedgerData Data
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+
+<PageTitle>Ledger &amp; Summaries | e-LEDGER</PageTitle>
+
+<div class="page-head">
+    <div>
+        <h1>Ledger cards and summaries</h1>
+        <p class="page-sub">From e-PINS deliveries and RSMI issues, priced with the moving average method (same cost as the RSMI), with the changes Finance saved on a card.</p>
+    </div>
+    <div class="year-pick">
+        <span class="form-label" id="year-label">Year</span>
+        <Dropdown TValue="int" Id="year" LabelledBy="year-label" Options="YearOptions" Value="_year" ValueChanged="ChooseYearAsync" />
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <div class="callout is-bad" role="alert"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i><p>@_error</p></div>
+}
+else if (_items is null)
+{
+    <p class="loading"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Loading the ledgers…</p>
+}
+else
+{
+    @if (NoOpening > 0)
+    {
+        <div class="callout is-info">
+            <i class="bi bi-info-circle" aria-hidden="true"></i>
+            <p>
+                @NoOpening item@(NoOpening == 1 ? " in use has" : "s in use have") no beginning balance from Finance yet, so @(NoOpening == 1 ? "its card starts" : "their cards start") from the first e-PINS movement.
+                <a href="items">Enter beginning balances</a>
+            </p>
+        </div>
+    }
+
+    <div class="gen-grid">
+        @foreach (var group in new[] { FinanceGroup.Office, FinanceGroup.Other })
+        {
+            var span = SpanOf(group);
+            var pick = _picks[group];
+            var list = LedgerData.InSummary(_items, _ledgers, group, span);
+            <section class="gen-card" aria-labelledby="@($"title-{group}")">
+                <div class="gen-icon @(group == FinanceGroup.Other ? "is-other" : "is-office")">
+                    <i class="bi @(group == FinanceGroup.Other ? "bi-droplet-half" : "bi-paperclip")" aria-hidden="true"></i>
+                </div>
+                <h2 id="@($"title-{group}")">@FinanceGroup.Title(group)</h2>
+                <dl class="gen-facts">
+                    <div><dt>Items with stock or movements</dt><dd>@list.Count.ToString("N0")</dd></div>
+                    <div>
+                        <dt>@(span.To == 12 ? $"Ending balance {_year}" : $"Balance, {EndOf(span.To):MMM d, yyyy}")</dt>
+                        <dd>₱@list.Sum(x => x.Ledger.MonthOf(_year, span.To).BalanceAmount).ToString("N2")</dd>
+                    </div>
+                </dl>
+
+                @* The months in the summary: All months, one month, or a first and a last month (and every month between) *@
+                <fieldset class="months">
+                    <legend class="visually-hidden">Months in the @FinanceGroup.Title(group) summary</legend>
+                    <div class="months-head">
+                        <span class="months-title" aria-hidden="true">Months</span>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="@($"all-{group}")" checked="@IsAll(group)"
+                                   @onchange="e => SetAll(group, e.Value is true)" />
+                            <label class="form-check-label" for="@($"all-{group}")">All months</label>
+                        </div>
+                    </div>
+                    <div class="month-chips">
+                        @for (var m = 1; m <= 12; m++)
+                        {
+                            var month = m;
+                            var on = span.Contains(month);
+                            <button type="button" class="month-chip @(on ? "is-on" : "") @(pick.Anchor == month ? "is-anchor" : "")"
+                                    aria-pressed="@(on ? "true" : "false")" aria-label="@MonthName(month)"
+                                    disabled="@(month > LastMonth)" title="@(month > LastMonth ? $"{MonthName(month)} {_year} hasn't come yet" : null)"
+                                    @onclick="() => PickMonth(group, month)">
+                                @if (on)
+                                {
+                                    <i class="bi bi-check-lg" aria-hidden="true"></i>
+                                }
+                                @MonthName(month)[..3]
+                            </button>
+                        }
+                    </div>
+                    <p class="months-note" aria-live="polite">@NoteOf(group)</p>
+                </fieldset>
+                <button type="button" class="btn btn-primary btn-lg w-100" @onclick="() => GenerateSummaryAsync(group)">
+                    <i class="bi bi-download" aria-hidden="true"></i>
+                    @(group == FinanceGroup.Other ? "Generate Other Supplies Materials Summary" : "Generate Office Supplies Summary")
+                </button>
+            </section>
+        }
+
+        <section class="gen-card is-wide">
+            <div class="gen-icon is-card"><i class="bi bi-journal-text" aria-hidden="true"></i></div>
+            <h2>Supplies Ledger Card</h2>
+            <p class="text-secondary mb-2">One card per item. Pick the item, then generate its card for @_year.</p>
+
+            @* The picker sits above the sheet so the sheet gets the page's full width, close to Excel at 100% *@
+            <div class="card-pick">
+                <ItemPicker Items="_items" LedgerOf="LedgerOf" Year="_year" SelectedId="_itemId" SelectedIdChanged="ChooseItemAsync" />
+
+                @if (Selected is { } item)
+                {
+                    <div class="card-pick-chosen">
+                        <div class="pick-chosen-head">
+                            <ItemThumb Item="item" Large="true" />
+                            <div>
+                                <span class="pick-kicker">Selected item</span>
+                                <h3 class="pick-name">@item.Name</h3>
+                            </div>
+                        </div>
+                        <dl class="pick-facts">
+                            <div><dt>Stock No.</dt><dd>@item.StockNo</dd></div>
+                            <div><dt>Unit</dt><dd>@item.Unit</dd></div>
+                            <div><dt>Summary</dt><dd>@FinanceGroup.Title(item.Group)</dd></div>
+                        </dl>
+                        <div class="xl-toolbar">
+                            <span class="xl-file" title="The file Generate Ledger Card makes">
+                                <i class="bi bi-file-earmark-excel-fill" aria-hidden="true"></i> @LedgerExcel.LedgerFileName(item, _year)
+                            </span>
+                            <button type="button" class="btn btn-primary" @onclick="() => GenerateLedgerCardAsync(item)">
+                                <i class="bi bi-download" aria-hidden="true"></i> Generate Ledger Card
+                            </button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="card-preview is-empty">
+                        <div>
+                            <i class="bi bi-hand-index" aria-hidden="true"></i>
+                            <p class="mb-0">Pick an item to see its ledger card for @_year, drawn the way the Excel file looks.</p>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            @if (Selected is { } shown)
+            {
+                <LedgerCardPreview @ref="_card" Item="shown" Source="SourceOf(shown.ItemId)" Year="_year" CanEdit="_canEdit" Modal="_modal"
+                                   OnReload="() => ReloadAsync(shown.ItemId)" />
+            }
+        </section>
+    </div>
+}
+
+<StatusModal @ref="_modal" />
+
+@code {
+    [SupplyParameterFromQuery(Name = "passwordChanged")] public bool PasswordChanged { get; set; }
+
+    private List<FinanceItem>? _items;
+    private Dictionary<int, ItemLedger> _ledgers = [];
+    private HashSet<int> _withOpening = [];
+    private List<int> _years = [PhTime.Now.Year];
+    private int _year = PhTime.Now.Year;
+    private int _itemId;
+    private string? _error;
+    private bool _canEdit;
+    private StatusModal? _modal;
+    private LedgerCardPreview? _card;
+    /// The months ticked on a summary card: one run, From to To. Anchor is the month clicked first while
+    /// picking a range (the next month clicked ends the range).
+    private sealed class MonthPick
+    {
+        public int From { get; set; } = 1;
+        public int To { get; set; }
+        public int? Anchor { get; set; }
+    }
+
+    // Each card starts at All months: January to this month for this year, the whole year for past years.
+    private readonly Dictionary<string, MonthPick> _picks = new()
+    {
+        [FinanceGroup.Office] = new() { To = LedgerData.LastMonth(PhTime.Now.Year) },
+        [FinanceGroup.Other] = new() { To = LedgerData.LastMonth(PhTime.Now.Year) },
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            if (!await Data.SchemaReadyAsync())
+            {
+                _error = "The database isn't ready for e-LEDGER yet. Ask AMS to run database update 022 (022_finance_ledger.sql).";
+                return;
+            }
+            _items = await Data.ItemsAsync();
+            _ledgers = await Data.LedgersAsync();
+            _canEdit = await Data.CanEditCardsAsync();
+            _withOpening = (await Data.OpeningsAsync()).Keys.ToHashSet();
+
+            var now = PhTime.Now.Year;
+            var first = _ledgers.Values.SelectMany(l => l.Epins.Rows).Select(r => r.Date.Year).DefaultIfEmpty(now).Min();
+            _years = Enumerable.Range(Math.Min(first, now), now - Math.Min(first, now) + 1).Reverse().ToList();
+        }
+        catch (Exception)
+        {
+            _error = "The ledgers couldn't be loaded. Reload the page. If it keeps happening, tell AMS.";
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!firstRender || !PasswordChanged || _modal is null) return;
+        _modal.Success("Password saved", "Use your new password the next time you sign in.");
+        // So a reload doesn't show it again
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("passwordChanged", (string?)null), replace: true);
+    }
+
+    private Task<bool> MayLeaveCardAsync() => _card?.MayLeaveAsync() ?? Task.FromResult(true);
+
+    private async Task ChooseItemAsync(int itemId)
+    {
+        if (await MayLeaveCardAsync()) _itemId = itemId;
+    }
+
+    /// Reads one item again, after its card was saved or its changes were undone.
+    private async Task ReloadAsync(int itemId)
+    {
+        try
+        {
+            _ledgers[itemId] = (await Data.LedgersAsync(itemId)).GetValueOrDefault(itemId) ?? ItemLedger.Empty;
+        }
+        catch (Exception)
+        {
+            _error = "The ledger card couldn't be loaded again. Reload the page. If it keeps happening, tell AMS.";
+        }
+    }
+
+    private async Task ChooseYearAsync(int year)
+    {
+        if (!await MayLeaveCardAsync()) return;
+        _year = year;
+        foreach (var p in _picks.Values) (p.From, p.To, p.Anchor) = (1, LastMonth, null);
+    }
+
+    private int LastMonth => LedgerData.LastMonth(_year);
+    private MonthSpan SpanOf(string group) => new(_year, _picks[group].From, _picks[group].To);
+    private bool IsAll(string group) => _picks[group] is { From: 1, Anchor: null } p && p.To == LastMonth;
+
+    /// All months ticks January to the last month. Unticking it leaves only the last month, ready for a range.
+    private void SetAll(string group, bool all)
+    {
+        var p = _picks[group];
+        (p.From, p.To, p.Anchor) = all ? (1, LastMonth, (int?)null) : (LastMonth, LastMonth, LastMonth);
+    }
+
+    /// The first month clicked is that month alone. The next click makes the run from it to the month
+    /// clicked, in either direction, so no month in between is left out. The click after that starts again.
+    private void PickMonth(string group, int month)
+    {
+        if (month < 1 || month > LastMonth) return;
+        var p = _picks[group];
+        (p.From, p.To, p.Anchor) = p.Anchor is { } first
+            ? (Math.Min(first, month), Math.Max(first, month), (int?)null)
+            : (month, month, month);
+    }
+
+    private string NoteOf(string group)
+    {
+        var p = _picks[group];
+        var span = SpanOf(group);
+        if (IsAll(group)) return $"All months: {span.Dates}.";
+        if (p.Anchor is not null) return $"{MonthName(span.From)} {_year} only. Tick another month to include it and every month between.";
+        return span.To - span.From >= 2
+            ? $"{span.Dates}. Every month between is included, so the balance adds up."
+            : $"{span.Dates}.";
+    }
+
+    private static string MonthName(int month) =>
+        System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(month);
+
+    private DateTime EndOf(int month) => new(_year, month, DateTime.DaysInMonth(_year, month));
+
+    private Task GenerateSummaryAsync(string group)
+    {
+        var span = SpanOf(group);
+        var name = group == FinanceGroup.Other ? "Other Supplies Materials Summary" : "Office Supplies Summary";
+        return DownloadAsync($"export/summary/{group}?year={_year}&from={span.From}&to={span.To}", name,
+            $"{span.Dates}. Adding up every item's receipts and issues at their moving average cost.");
+    }
+
+    private Task GenerateLedgerCardAsync(FinanceItem item)
+    {
+        if (_card?.HasChanges == true)
+        {
+            _modal?.Fail("Save your changes first", "The Excel file is made from the saved card. Save or undo your changes, then generate it.");
+            return Task.CompletedTask;
+        }
+        return DownloadAsync($"export/ledger/{item.ItemId}?year={_year}", "Ledger Card",
+            $"{item.Name}, {_year}. Working out each line's moving average cost.");
+    }
+
+    /// Spinner while the file is made and downloaded, then a check (with the file name) or an X.
+    private async Task DownloadAsync(string url, string what, string about)
+    {
+        if (_modal is null) return;
+        DownloadResult result;
+        try
+        {
+            result = await _modal.WorkAsync($"Generating the {what}", about,
+                () => JS.InvokeAsync<DownloadResult>("amsFinance.download", url).AsTask());
+        }
+        catch (Exception)
+        {
+            // The page lost its live connection (JSDisconnectedException), or the browser took too long
+            result = new DownloadResult(false, null, "The page lost its connection to the server. Reload the page, then try again.");
+        }
+
+        if (result.Ok)
+            _modal.Success($"{what} generated", "Your browser saved it, usually in the Downloads folder. Open it in Excel.", result.FileName);
+        else
+            _modal.Fail($"The {what} wasn't generated", result.Message ?? "Something went wrong. Try again.");
+    }
+
+    private ItemLedger SourceOf(int itemId) => _ledgers.GetValueOrDefault(itemId) ?? ItemLedger.Empty;
+    private MovingAverageLedger LedgerOf(int itemId) => SourceOf(itemId).Ledger;
+
+    private int NoOpening => (_items ?? []).Count(i => LedgerData.NeedsOpening(i, LedgerOf(i.ItemId), _withOpening.Contains(i.ItemId)));
+
+    private List<DropdownOption<int>> YearOptions =>
+        _years.Select(y => new DropdownOption<int>(y, y.ToString(), "bi-calendar3", y == PhTime.Now.Year ? "This year" : null, DropdownTone.Navy)).ToList();
+
+    private FinanceItem? Selected => _items?.FirstOrDefault(i => i.ItemId == _itemId);
+}

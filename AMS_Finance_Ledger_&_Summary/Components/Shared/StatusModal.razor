@@ -1,0 +1,168 @@
+@* The one message box the interactive pages use for results.
+   A page puts <StatusModal @ref="_modal" /> at the bottom and calls:
+     await _modal.WorkAsync(title, message, work)   spinner while the work runs
+     _modal.Success(title, message, detail)          check
+     _modal.Fail(title, message)                     X
+     await _modal.ConfirmAsync(title, message, yes)  question; true when they confirm
+   The check and the X have no button: they close by themselves after 3 seconds (a click outside or Esc closes them sooner). *@
+@implements IDisposable
+
+@if (_kind is { } kind)
+{
+    <div class="sm-root">
+        <div class="sm-backdrop" @onclick="OnBackdrop"></div>
+        <div class="sm-dialog is-@kind.ToString().ToLowerInvariant()" role="@(kind is ModalKind.Failed or ModalKind.Confirm ? "alertdialog" : "dialog")"
+             aria-modal="true" aria-labelledby="sm-title" aria-describedby="sm-text" aria-busy="@(kind == ModalKind.Working ? "true" : "false")"
+             tabindex="-1" @ref="_dialog" @onkeydown="OnKeyDown">
+            <ModalIcon Kind="kind" @key="_version" />
+            <h2 id="sm-title">@_title</h2>
+            <p id="sm-text">@_message</p>
+            @if (!string.IsNullOrEmpty(_detail))
+            {
+                <p class="sm-detail"><i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i> <span>@_detail</span></p>
+            }
+
+            @switch (kind)
+            {
+                case ModalKind.Working:
+                    <p class="sm-wait" role="status">Please wait. Don't close or reload this page.</p>
+                    break;
+                case ModalKind.Success or ModalKind.Failed:
+                    @* Shrinks for the 3 seconds before the box closes by itself *@
+                    <span class="sm-timer" @key="@($"timer{_version}")" style="animation-duration: @(AutoClose.TotalMilliseconds)ms" aria-hidden="true"></span>
+                    break;
+                case ModalKind.Confirm:
+                    <div class="sm-actions">
+                        <button type="button" class="btn btn-outline-secondary" @ref="_primary" @onclick="() => Answer(false)">Cancel</button>
+                        <button type="button" class="btn btn-danger" @onclick="() => Answer(true)">@_confirmText</button>
+                    </div>
+                    break;
+            }
+        </div>
+    </div>
+}
+
+@code {
+    /// The spinner stays up at least this long, so a quick result doesn't just flash by.
+    private static readonly TimeSpan MinimumWorking = TimeSpan.FromMilliseconds(800);
+    /// How long the check and the X stay up.
+    private static readonly TimeSpan AutoClose = TimeSpan.FromSeconds(3);
+
+    private ModalKind? _kind;
+    private string _title = "", _message = "";
+    private string? _detail, _confirmText;
+    private TaskCompletionSource<bool>? _answer;
+    private ElementReference _dialog, _primary;
+    private bool _focus;
+    private int _version;   // a new number restarts the icon's animation (and the 3 seconds)
+    private bool _disposed;
+
+    public bool IsOpen => _kind is not null;
+
+    /// Shows the spinner while the work runs. The caller then shows Success, Fail or Hide.
+    public async Task<T> WorkAsync<T>(string title, string message, Func<Task<T>> work)
+    {
+        Show(ModalKind.Working, title, message);
+        var minimum = Task.Delay(MinimumWorking);
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            await minimum;
+        }
+    }
+
+    public async Task WorkAsync(string title, string message, Func<Task> work) =>
+        await WorkAsync(title, message, async () => { await work(); return true; });
+
+    public void Success(string title, string message, string? detail = null) =>
+        Show(ModalKind.Success, title, message, detail);
+
+    public void Fail(string title, string message) =>
+        Show(ModalKind.Failed, title, message);
+
+    public Task<bool> ConfirmAsync(string title, string message, string confirmText)
+    {
+        _answer?.TrySetResult(false);
+        _answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Show(ModalKind.Confirm, title, message, confirmText: confirmText);
+        return _answer.Task;
+    }
+
+    /// Closes the box even while it's working (for when the page shows the problem itself).
+    public void Hide()
+    {
+        _answer?.TrySetResult(false);
+        _answer = null;
+        _kind = null;
+        _version++;   // so a pending close doesn't close the next box
+        StateHasChanged();
+    }
+
+    private void Show(ModalKind kind, string title, string message, string? detail = null, string? confirmText = null)
+    {
+        (_kind, _title, _message, _detail, _confirmText) = (kind, title, message, detail, confirmText);
+        _version++;
+        _focus = true;
+        StateHasChanged();
+        if (kind is ModalKind.Success or ModalKind.Failed) _ = CloseLaterAsync(_version);
+    }
+
+    /// Closes the check or the X after 3 seconds, unless it already closed or another box replaced it.
+    private async Task CloseLaterAsync(int version)
+    {
+        await Task.Delay(AutoClose);
+        if (_disposed) return;
+        await InvokeAsync(() =>
+        {
+            if (!_disposed && version == _version) Hide();
+        });
+    }
+
+    private void Close()
+    {
+        if (_kind == ModalKind.Working) return;
+        Hide();
+    }
+
+    private void Answer(bool yes)
+    {
+        var answer = _answer;
+        _answer = null;
+        _kind = null;
+        StateHasChanged();
+        answer?.TrySetResult(yes);
+    }
+
+    private void OnBackdrop()
+    {
+        if (_kind == ModalKind.Confirm) Answer(false);
+        else Close();
+    }
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key != "Escape") return;
+        if (_kind == ModalKind.Confirm) Answer(false);
+        else Close();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focus || _kind is null) return;
+        _focus = false;
+        try
+        {
+            // Keyboard focus goes to the box (so Esc works), or to Cancel when it asks a question
+            await (_kind == ModalKind.Confirm ? _primary : _dialog).FocusAsync();
+        }
+        catch (Exception)
+        {
+            // The box closed before it got focus, or the page lost its connection. Nothing to do.
+        }
+    }
+
+    public void Dispose() => _disposed = true;
+}

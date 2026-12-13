@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- No "&" in these: the assembly name becomes part of a URL (AMS_Finance.styles.css) -->
+    <RootNamespace>AMS_Finance</RootNamespace>
+    <AssemblyName>AMS_Finance</AssemblyName>
+    <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+    <UserSecretsId>ams-finance-ledger-3f8d21c4</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Same versions as e-PINS -->
+    <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
+    <PackageReference Include="ClosedXML" Version="0.105.1" />
+    <PackageReference Include="Pomelo.EntityFrameworkCore.MySql" Version="9.0.0" />
+    <!-- Newer than the 2.4.0 Pomelo brings in, which has a known security advisory (GHSA-473q-m89c-ghf8) -->
+    <PackageReference Include="MySqlConnector" Version="2.6.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The DepEd NCR seal at the top of each ledger card (like Finance's template), built into the app -->
+    <EmbeddedResource Include="wwwroot\images\deped-ncr-seal.png" LogicalName="AMS_Finance.Seal.png" />
+  </ItemGroup>
+
+</Project>
